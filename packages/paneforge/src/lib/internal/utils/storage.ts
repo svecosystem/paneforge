@@ -98,13 +98,12 @@ export function loadPaneGroupState(
  */
 export function savePaneGroupState(
 	autoSaveId: string,
-	panesArray: PaneState[],
+	paneKey: string,
 	paneSizesBeforeCollapse: Map<string, number>,
 	sizes: number[],
 	storage: PaneGroupStorage
 ): void {
 	const paneGroupKey = getPaneGroupKey(autoSaveId);
-	const paneKey = getPaneKey(panesArray);
 	const state = loadSerializedPaneGroupState(autoSaveId, storage) || {};
 	state[paneKey] = {
 		expandToSizes: Object.fromEntries(paneSizesBeforeCollapse.entries()),
@@ -174,10 +173,14 @@ export function updateStorageValues({
 		debounceMap[autoSaveId] = debouncedSave;
 	}
 
-	// Clone mutable data before passing to the debounced function,
-	// else we run the risk of saving an incorrect combination of mutable and immutable values to state.
-	const clonedPanesArray = [...panesArray];
+	// Snapshot mutable data before passing it to the debounced function, else we
+	// run the risk of saving an incorrect combination of mutable and immutable
+	// values to state. The pane key has to be derived here rather than inside the
+	// debounced call: copying the array only copies the references, and each
+	// pane's `constraints` is a `$derived`, so reading it once the timer fires
+	// reads reactive state that may already have been torn down.
+	const paneKey = getPaneKey(panesArray);
 
 	const clonedPaneSizesBeforeCollapse = new Map(paneSizeBeforeCollapse);
-	debouncedSave(autoSaveId, clonedPanesArray, clonedPaneSizesBeforeCollapse, layout, storage);
+	debouncedSave(autoSaveId, paneKey, clonedPaneSizesBeforeCollapse, layout, storage);
 }
