@@ -2,7 +2,6 @@ import {
 	type ReadableBoxedValues,
 	type WithRefProps,
 	addEventListener,
-	executeCallbacks,
 	afterTick,
 	attachRef,
 	DOMContext,
@@ -25,7 +24,7 @@ import {
 	updateResizeHandleAriaValues,
 	validatePaneGroupLayout,
 } from "$lib/internal/helpers.js";
-import { isKeyDown, isMouseEvent, isTouchEvent } from "$lib/internal/utils/is.js";
+import { isKeyDown, isPointerEvent } from "$lib/internal/utils/is.js";
 import { adjustLayoutByDelta } from "$lib/internal/utils/adjust-layout.js";
 import { areArraysEqual, areNumbersAlmostEqual } from "$lib/internal/utils/compare.js";
 import {
@@ -53,13 +52,7 @@ import {
 	loadPaneGroupState,
 	updateStorageValues,
 } from "$lib/internal/utils/storage.js";
-import { on } from "svelte/events";
-import type {
-	FocusEventHandler,
-	KeyboardEventHandler,
-	MouseEventHandler,
-	TouchEventHandler,
-} from "svelte/elements";
+import type { FocusEventHandler, KeyboardEventHandler, PointerEventHandler } from "svelte/elements";
 
 export const defaultStorage: PaneGroupStorage = {
 	getItem: (name: string) => {
@@ -237,9 +230,9 @@ export class PaneGroupState {
 			});
 			const layoutChanged = !areArraysEqual(prevLayout, nextLayout);
 
-			// Only update the cursor for layout changes triggered by touch/mouse events (not keyboard)
+			// Only update the cursor for layout changes triggered by pointer events (not keyboard)
 			// Update the cursor even if the layout hasn't changed (we may need to show an invalid cursor state)
-			if (isMouseEvent(event) || isTouchEvent(event)) {
+			if (isPointerEvent(event)) {
 				// Watch for multiple subsequent deltas; this might occur for tiny cursor movements.
 				// In this case, Pane sizes might not change–
 				// but updating cursor in this scenario would cause a flicker.
@@ -594,6 +587,8 @@ export class PaneResizerState {
 		() => this.#group.dragState?.dragHandleId === this.opts.id.current
 	);
 	#isFocused = $state(false);
+	// The pointer that is dragging this handle, if any. Every other pointer is ignored.
+	#activePointerId: number | null = null;
 	resizeHandler: ResizeHandler | null = null;
 
 	constructor(opts: PaneResizerStateOpts, group: PaneGroupState) {
@@ -609,54 +604,15 @@ export class PaneResizerState {
 				this.resizeHandler = this.#group.registerResizeHandle(this.opts.id.current);
 			}
 		});
-
-		$effect(() => {
-			const node = this.opts.ref.current;
-			if (!node) return;
-			const disabled = this.opts.disabled.current;
-			const resizeHandler = this.resizeHandler;
-			const isDragging = this.#isDragging;
-			if (disabled || resizeHandler === null || !isDragging) return;
-
-			const onMove = (e: ResizeEvent) => {
-				resizeHandler(e);
-			};
-
-			const onMouseLeave = (e: ResizeEvent) => {
-				resizeHandler(e);
-			};
-
-			const stopDraggingAndBlur = () => {
-				node.blur();
-				this.#group.stopDragging();
-				this.opts.onDraggingChange.current(false);
-			};
-			const domBody = this.domContext.getDocument().body;
-			const domWindow = this.domContext.getWindow();
-
-			return executeCallbacks(
-				on(domBody, "contextmenu", stopDraggingAndBlur),
-				on(domBody, "mousemove", onMove),
-				on(domBody, "touchmove", onMove, { passive: false }),
-				on(domBody, "mouseleave", onMouseLeave),
-				on(domWindow, "mouseup", stopDraggingAndBlur),
-				on(domWindow, "touchend", stopDraggingAndBlur)
-			);
-		});
 	}
 
-	#startDragging = (e: MouseEvent | TouchEvent) => {
-		e.preventDefault();
+	#stopDraggingAndBlur: PointerEventHandler<HTMLElement> = (e) => {
+		if (e.pointerId !== this.#activePointerId) return;
+		this.#activePointerId = null;
 
-		if (this.opts.disabled.current) return;
-		this.#group.startDragging(this.opts.id.current, e);
-		this.opts.onDraggingChange.current(true);
-	};
-
-	#stopDraggingAndBlur = () => {
 		const node = this.opts.ref.current;
-		if (!node) return;
-		node.blur();
+		if (node?.hasPointerCapture(e.pointerId)) node.releasePointerCapture(e.pointerId);
+		node?.blur();
 		this.#group.stopDragging();
 		this.opts.onDraggingChange.current(false);
 	};
@@ -716,24 +672,31 @@ export class PaneResizerState {
 		this.#isFocused = true;
 	};
 
-	#onmousedown: MouseEventHandler<HTMLElement> = (e) => {
-		this.#startDragging(e);
+	#onpointerdown: PointerEventHandler<HTMLElement> = (e) => {
+		e.preventDefault();
+
+		const node = this.opts.ref.current;
+		if (!node || this.opts.disabled.current || this.#activePointerId !== null) return;
+		// Only the first finger, or the main button of a mouse or pen, drags.
+		if (!e.isPrimary || e.button !== 0) return;
+
+		// Captured, every later event of this pointer comes to the handle, wherever the
+		// pointer goes: over an iframe, or released outside of the window.
+		node.setPointerCapture(e.pointerId);
+		this.#activePointerId = e.pointerId;
+		this.#group.startDragging(this.opts.id.current, e);
+		this.opts.onDraggingChange.current(true);
 	};
 
-	#onmouseup: MouseEventHandler<HTMLElement> = () => {
-		this.#stopDraggingAndBlur();
-	};
+	#onpointermove: PointerEventHandler<HTMLElement> = (e) => {
+		if (e.pointerId !== this.#activePointerId) return;
 
-	#ontouchcancel: TouchEventHandler<HTMLElement> = () => {
-		this.#stopDraggingAndBlur();
-	};
-
-	#ontouchend: TouchEventHandler<HTMLElement> = () => {
-		this.#stopDraggingAndBlur();
-	};
-
-	#ontouchstart: TouchEventHandler<HTMLElement> = (e: TouchEvent) => {
-		this.#startDragging(e);
+		// The main button is up, though its release never reached us (a context menu took it).
+		if ((e.buttons & 1) === 0) {
+			this.#stopDraggingAndBlur(e);
+			return;
+		}
+		this.resizeHandler?.(e);
 	};
 
 	readonly props = $derived.by(
@@ -762,11 +725,11 @@ export class PaneResizerState {
 				onkeydown: this.#onkeydown,
 				onblur: this.#onblur,
 				onfocus: this.#onfocus,
-				onmousedown: this.#onmousedown,
-				onmouseup: this.#onmouseup,
-				ontouchcancel: this.#ontouchcancel,
-				ontouchend: this.#ontouchend,
-				ontouchstart: this.#ontouchstart,
+				onpointerdown: this.#onpointerdown,
+				onpointermove: this.#onpointermove,
+				onpointerup: this.#stopDraggingAndBlur,
+				onpointercancel: this.#stopDraggingAndBlur,
+				onlostpointercapture: this.#stopDraggingAndBlur,
 				...this.attachment,
 			}) as const
 	);
