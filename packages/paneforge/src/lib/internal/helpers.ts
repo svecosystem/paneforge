@@ -4,7 +4,7 @@ import type { Direction, DragState, PaneConstraints, ResizeEvent } from "./types
 import { calculateAriaValues } from "./utils/aria.js";
 import { assert } from "./utils/assert.js";
 import { areNumbersAlmostEqual } from "./utils/compare.js";
-import { isBrowser, isHTMLElement, isKeyDown, isMouseEvent, isTouchEvent } from "./utils/is.js";
+import { isBrowser, isHTMLElement, isKeyDown, isPointerEvent } from "./utils/is.js";
 import { resizePane } from "./utils/resize.js";
 
 export function noop() {}
@@ -414,12 +414,8 @@ export function getDeltaPercentage({
 export function getResizeEventCursorPosition(dir: Direction, e: ResizeEvent): number {
 	const isHorizontal = dir === "horizontal";
 
-	if (isMouseEvent(e)) {
+	if (isPointerEvent(e)) {
 		return isHorizontal ? e.clientX : e.clientY;
-	} else if (isTouchEvent(e)) {
-		const firstTouch = e.touches[0];
-		assert(firstTouch);
-		return isHorizontal ? firstTouch.screenX : firstTouch.screenY;
 	} else {
 		throw new Error(`Unsupported event type "${e.type}"`);
 	}

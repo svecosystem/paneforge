@@ -37,7 +37,7 @@ export type DragState = {
 	initialLayout: number[];
 };
 
-export type ResizeEvent = KeyboardEvent | MouseEvent | TouchEvent;
+export type ResizeEvent = KeyboardEvent | PointerEvent;
 export type ResizeHandler = (event: ResizeEvent) => void;
 
 export type PaneResizeHandleOnDragging = (isDragging: boolean) => void;
